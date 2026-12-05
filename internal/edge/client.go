@@ -59,6 +59,9 @@ type Client struct {
 	execSessions   map[string]*ExecSession
 	execSessionsMu sync.RWMutex
 
+	// Ordered delivery of exec input/resize, per session
+	execInputs *execInputQueue
+
 	// Connection status for health checks
 	connected   bool
 	connectedMu sync.RWMutex
@@ -122,6 +125,7 @@ func Run(cfg *config.Config, stop <-chan os.Signal) error {
 		streams:      make(map[string]*StreamContext),
 		execSessions: make(map[string]*ExecSession),
 	}
+	client.execInputs = newExecInputQueue(client.handleMessage)
 
 	// Start health server for Docker health checks
 	go client.startHealthServer()
@@ -394,8 +398,29 @@ func (c *Client) run() {
 			return
 		}
 
-		go c.handleMessage(data)
+		// Keystrokes must reach the exec session in the order they were typed; everything
+		// else is handled concurrently so a slow request does not hold up the rest.
+		if execID, ok := execInputID(data); ok {
+			c.execInputs.enqueue(execID, data)
+		} else {
+			go c.handleMessage(data)
+		}
 	}
+}
+
+// execInputID returns the session of an exec_input or exec_resize message.
+func execInputID(data []byte) (string, bool) {
+	var m struct {
+		Type   string `json:"type"`
+		ExecID string `json:"execId"`
+	}
+	if json.Unmarshal(data, &m) != nil || m.ExecID == "" {
+		return "", false
+	}
+	if m.Type != protocol.TypeExecInput && m.Type != protocol.TypeExecResize {
+		return "", false
+	}
+	return m.ExecID, true
 }
 
 // handleMessage processes incoming messages
@@ -1094,6 +1119,7 @@ func (c *Client) readExecOutput(session *ExecSession) {
 		c.execSessionsMu.Lock()
 		delete(c.execSessions, session.ExecID)
 		c.execSessionsMu.Unlock()
+		c.execInputs.remove(session.ExecID)
 
 		if session.Conn != nil && session.Conn.Conn != nil {
 			session.Conn.Conn.Close()
@@ -1222,6 +1248,7 @@ func (c *Client) handleExecEnd(msg *protocol.ExecEndMessage) {
 		session.Cancel()
 	}
 	c.execSessionsMu.Unlock()
+	c.execInputs.remove(msg.ExecID)
 }
 
 // close closes the WebSocket connection
@@ -1239,6 +1266,7 @@ func (c *Client) close() {
 		delete(c.execSessions, id)
 	}
 	c.execSessionsMu.Unlock()
+	c.execInputs.removeAll()
 
 	if c.conn != nil {
 		// Send close frame with normal closure status
