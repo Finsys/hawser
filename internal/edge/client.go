@@ -802,6 +802,22 @@ var containerActions = map[string]bool{
 	"health_status": true,
 }
 
+// containerEventAction resolves the action string to forward for a Docker
+// container event. keep is false for actions we don't track. Health events
+// retain their sub-status ("health_status: healthy|unhealthy") so the server
+// can map them and detect healthy<->unhealthy transitions; all other actions
+// are forwarded as the bare base action.
+func containerEventAction(rawAction string) (action string, keep bool) {
+	base := strings.TrimSpace(strings.Split(rawAction, ":")[0])
+	if !containerActions[base] {
+		return "", false
+	}
+	if base == "health_status" {
+		return strings.TrimSpace(rawAction), true
+	}
+	return base, true
+}
+
 // Scanner image patterns to exclude
 var scannerImages = []string{
 	"anchore/grype",
@@ -949,12 +965,9 @@ func (c *Client) streamEvents(done <-chan struct{}) error {
 			continue
 		}
 
-		// Get action without any suffix (e.g., "health_status: healthy" -> "health_status")
-		action := strings.Split(event.Action, ":")[0]
-		action = strings.TrimSpace(action)
-
-		// Skip actions we don't care about
-		if !containerActions[action] {
+		// Resolve the action we forward, skipping ones we don't track.
+		action, keep := containerEventAction(event.Action)
+		if !keep {
 			continue
 		}
 

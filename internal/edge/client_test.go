@@ -341,3 +341,31 @@ func TestNewDialer_SetsProxyFromEnvironment(t *testing.T) {
 		t.Fatalf("dialer.Proxy is not http.ProxyFromEnvironment")
 	}
 }
+
+func TestContainerEventAction(t *testing.T) {
+	cases := []struct {
+		raw        string
+		wantAction string
+		wantKeep   bool
+	}{
+		{"health_status: unhealthy", "health_status: unhealthy", true},
+		{"health_status: healthy", "health_status: healthy", true},
+		{"health_status:unhealthy", "health_status:unhealthy", true},
+		{"health_status", "health_status", true},
+		{"start", "start", true},
+		{"die", "die", true},
+		{"stop", "stop", true},
+		{"oom", "oom", true},
+		{"exec_create: /bin/sh", "", false},
+		{"exec_start", "", false},
+		{"top", "", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		action, keep := containerEventAction(c.raw)
+		if keep != c.wantKeep || action != c.wantAction {
+			t.Errorf("containerEventAction(%q) = (%q, %v), want (%q, %v)",
+				c.raw, action, keep, c.wantAction, c.wantKeep)
+		}
+	}
+}
