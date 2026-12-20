@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -166,11 +167,36 @@ func (c *Config) validate() error {
 		return fmt.Errorf("PORT must be between 1 and 65535")
 	}
 
-	if _, err := os.Stat(c.DockerSocket); os.IsNotExist(err) {
-		return fmt.Errorf("Docker socket not found at %s", c.DockerSocket)
+	if !waitForSocket(c.DockerSocket, socketWait, socketPoll) {
+		return fmt.Errorf("Docker socket not found at %s after waiting %s", c.DockerSocket, socketWait)
 	}
 
 	return nil
+}
+
+// An init system can start Hawser before dockerd has created its socket (OpenRC marks
+// docker started before the socket exists), so startup waits for it instead of exiting.
+var (
+	socketWait = 60 * time.Second
+	socketPoll = time.Second
+)
+
+func waitForSocket(path string, timeout, poll time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	logged := false
+	for {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		if !logged {
+			fmt.Fprintf(os.Stderr, "Waiting up to %s for the Docker socket at %s\n", timeout, path)
+			logged = true
+		}
+		time.Sleep(poll)
+	}
 }
 
 // isLoopbackBind reports whether a standard-mode bind address only accepts

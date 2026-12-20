@@ -2,8 +2,10 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsLoopbackBind(t *testing.T) {
@@ -250,11 +252,65 @@ func TestLoad_DockerHost(t *testing.T) {
 	})
 
 	t.Run("tcp DOCKER_HOST does not skip the socket check", func(t *testing.T) {
+		shortSocketWait(t, 50*time.Millisecond)
 		t.Setenv("DOCKER_HOST", "tcp://localhost:2375")
 		t.Setenv("DOCKER_SOCKET", "/nonexistent/docker.sock")
 		cfg, err := Load()
 		if err == nil {
 			t.Fatalf("Load() accepted a missing socket: %+v", cfg)
+		}
+	})
+}
+
+// shortSocketWait keeps a test that expects a missing socket from waiting the full minute.
+func shortSocketWait(t *testing.T, wait time.Duration) {
+	t.Helper()
+	oldWait, oldPoll := socketWait, socketPoll
+	socketWait, socketPoll = wait, 10*time.Millisecond
+	t.Cleanup(func() { socketWait, socketPoll = oldWait, oldPoll })
+}
+
+func TestValidate_WaitsForDockerSocket(t *testing.T) {
+	t.Run("a socket created after startup is accepted", func(t *testing.T) {
+		shortSocketWait(t, 5*time.Second)
+		sock := filepath.Join(t.TempDir(), "docker.sock")
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			_ = os.WriteFile(sock, nil, 0o600)
+		}()
+		cfg := newStandardCfg("127.0.0.1", "", false)
+		cfg.DockerSocket = sock
+		start := time.Now()
+		if err := cfg.validate(); err != nil {
+			t.Fatalf("validate() = %v, want the late socket to be accepted", err)
+		}
+		if waited := time.Since(start); waited < 150*time.Millisecond {
+			t.Errorf("validate() returned after %s, before the socket existed", waited)
+		}
+	})
+
+	t.Run("a socket that never appears fails after the wait", func(t *testing.T) {
+		shortSocketWait(t, 300*time.Millisecond)
+		cfg := newStandardCfg("127.0.0.1", "", false)
+		cfg.DockerSocket = filepath.Join(t.TempDir(), "missing.sock")
+		start := time.Now()
+		err := cfg.validate()
+		if err == nil || !strings.Contains(err.Error(), "Docker socket not found") {
+			t.Fatalf("validate() = %v, want a missing-socket error", err)
+		}
+		if waited := time.Since(start); waited < 300*time.Millisecond {
+			t.Errorf("validate() gave up after %s, before the %s wait", waited, socketWait)
+		}
+	})
+
+	t.Run("an existing socket does not wait", func(t *testing.T) {
+		shortSocketWait(t, 5*time.Second)
+		start := time.Now()
+		if err := newStandardCfg("127.0.0.1", "", false).validate(); err != nil {
+			t.Fatalf("validate() = %v", err)
+		}
+		if waited := time.Since(start); waited > 100*time.Millisecond {
+			t.Errorf("validate() waited %s for a socket that exists", waited)
 		}
 	})
 }
