@@ -505,6 +505,35 @@ func TestWriteStackFilesRedeployUpdatesMode(t *testing.T) {
 	}
 }
 
+// Managed env files hold credentials: a new one is written 0600, and a redeploy
+// keeps the mode of an existing one instead of resetting it to 0644 (#2052 in
+// Finsys/dockhand). Other files keep the 0644 default.
+func TestWriteStackFilesEnvFileModes(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{".env": "A=1\n", ".env.dockhand": "B=2\n", "compose.yaml": "services: {}\n"}
+	if err := writeStackFiles(dir, files, nil); err != nil {
+		t.Fatalf("first writeStackFiles: %v", err)
+	}
+	for rel, want := range map[string]os.FileMode{".env": 0600, ".env.dockhand": 0600, "compose.yaml": 0644} {
+		if got := statPerm(t, dir, rel); got != want {
+			t.Errorf("%s: mode = %o, want %o", rel, got, want)
+		}
+	}
+	if err := os.Chmod(filepath.Join(dir, ".env"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	files[".env"] = "A=2\n"
+	if err := writeStackFiles(dir, files, nil); err != nil {
+		t.Fatalf("redeploy writeStackFiles: %v", err)
+	}
+	if got := statPerm(t, dir, ".env"); got != 0640 {
+		t.Errorf(".env after redeploy: mode = %o, want 0640 (existing mode kept)", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, ".env")); string(got) != "A=2\n" {
+		t.Errorf(".env content = %q, want the redeployed value", got)
+	}
+}
+
 func TestWriteStackFilesRejectsTraversal(t *testing.T) {
 	dir := t.TempDir()
 	err := writeStackFiles(dir, map[string]string{"../escape": "nope"}, nil)

@@ -271,7 +271,8 @@ func teeLines(dst *bytes.Buffer, onLine func(string)) (io.Writer, func()) {
 // writeStackFiles materializes a stack's files under stackDir. files maps a
 // relative path to its content (base64:-prefixed for binary); modes is a sparse
 // relative-path -> mode map carrying the executable bit for the few files that
-// have one. A path with no mode entry, or a nil modes map, is written 0644.
+// have one. A path with no mode entry, or a nil modes map, is written 0644,
+// except a managed env file (.env, .env.dockhand): 0600 when new, else its mode.
 // Every path is validated to stay within stackDir before anything is written.
 func writeStackFiles(stackDir string, files map[string]string, modes map[string]uint32) error {
 	for relPath, content := range files {
@@ -303,9 +304,16 @@ func writeStackFiles(stackDir string, files map[string]string, modes map[string]
 
 		// An executable file in the git checkout carries its exec bit via modes
 		// (sparse: only executables have an entry). Without an entry, fall back to 0644.
+		// A Dockhand-managed env file holds credentials: it is created 0600, and an
+		// existing one keeps the mode it has, so a user's chmod survives a redeploy.
 		mode := os.FileMode(0644)
 		if m, ok := modes[relPath]; ok {
 			mode = os.FileMode(m).Perm()
+		} else if managedEnvFiles[relPath] {
+			mode = 0600
+			if fi, err := os.Stat(absFilePath); err == nil && fi.Mode().IsRegular() {
+				mode = fi.Mode().Perm()
+			}
 		}
 
 		if err := os.WriteFile(absFilePath, fileBytes, mode); err != nil {
